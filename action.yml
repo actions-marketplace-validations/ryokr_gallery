@@ -1,0 +1,220 @@
+name: "README Gallery"
+description: "Auto-generate a clean HTML table image gallery in README.md"
+branding:
+  icon: "image"
+  color: "orange"
+
+inputs:
+  scan_dir:
+    description: 'Folder to scan (use "." for entire repo)'
+    default: "."
+  columns:
+    description: "Images per row"
+    default: "3"
+  img_width:
+    description: "Image width (px)"
+    default: "260"
+  use_details:
+    description: "Wrap sections in collapsible <details>"
+    default: "true"
+  exclude_dirs:
+    description: "Comma-separated folders to ignore"
+    default: ".git,.github,node_modules,dist,build,target"
+  exclude_files:
+    description: "Comma-separated filenames to ignore"
+    default: ""
+  commit:
+    description: "Auto-commit and push updated README.md"
+    default: "true"
+
+runs:
+  using: "composite"
+  steps:
+    - name: Generate README gallery
+      shell: bash
+      env:
+        SCAN_DIR: ${{ inputs.scan_dir }}
+        COLUMNS: ${{ inputs.columns }}
+        IMG_WIDTH: ${{ inputs.img_width }}
+        USE_DETAILS: ${{ inputs.use_details }}
+        EXCLUDE_DIRS: ${{ inputs.exclude_dirs }}
+        EXCLUDE_FILES: ${{ inputs.exclude_files }}
+      run: |
+        set -euo pipefail
+
+        SCAN_DIR="${SCAN_DIR:-.}"
+        SCAN_DIR="${SCAN_DIR%/}"
+        [ -z "$SCAN_DIR" ] && SCAN_DIR="."
+
+        COLUMNS="${COLUMNS:-3}"
+        (( COLUMNS < 1 )) && COLUMNS=1
+        IMG_WIDTH="${IMG_WIDTH:-260}"
+        USE_DETAILS="${USE_DETAILS,,}"
+
+        if [ ! -d "$SCAN_DIR" ]; then
+          echo "Error: directory '$SCAN_DIR' does not exist." >&2
+          exit 1
+        fi
+
+        REPO_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}"
+        BRANCH="${GITHUB_REF_NAME}"
+
+        # Pure Bash URL encoder (keeps / untouched)
+        urlencode_path() {
+          local str="$1" out="" i c
+          for (( i=0; i<${#str}; i++ )); do
+            c="${str:i:1}"
+            case "$c" in
+              [a-zA-Z0-9.~_/-]) out+="$c" ;;
+              *) printf -v hex '%%%02X' "'$c"; out+="$hex" ;;
+            esac
+          done
+          printf '%s' "$out"
+        }
+
+        # Build lowercase exclude lookup arrays
+        IFS=',' read -ra RAW_EX_DIRS <<< "$EXCLUDE_DIRS"
+        declare -A EX_DIRS=()
+        for d in "${RAW_EX_DIRS[@]}"; do
+          d="${d#"${d%%[![:space:]]*}"}"; d="${d%"${d##*[![:space:]]}"}"
+          [ -n "$d" ] && EX_DIRS["${d,,}"]=1
+        done
+
+        IFS=',' read -ra RAW_EX_FILES <<< "$EXCLUDE_FILES"
+        declare -A EX_FILES=()
+        for f in "${RAW_EX_FILES[@]}"; do
+          f="${f#"${f%%[![:space:]]*}"}"; f="${f%"${f##*[![:space:]]}"}"
+          [ -n "$f" ] && EX_FILES["${f,,}"]=1
+        done
+
+        # Collect sorted image paths grouped by folder
+        declare -A FOLDER_LIST=()
+        declare -a FOLDERS=()
+
+        while IFS= read -r -d '' filepath; do
+          rel="${filepath#./}"
+          base="$(basename "$rel")"
+          dir="$(dirname "$rel")"
+
+          # Check excluded filenames
+          [[ -n "${EX_FILES[${base,,}]+x}" ]] && continue
+
+          # Check excluded directories
+          skip=0
+          if [ "$dir" != "." ]; then
+            IFS='/' read -ra parts <<< "$dir"
+            for p in "${parts[@]}"; do
+              if [[ -n "${EX_DIRS[${p,,}]+x}" ]]; then
+                skip=1
+                break
+              fi
+            done
+          fi
+          (( skip )) && continue
+
+          if [[ -z "${FOLDER_LIST[$dir]+x}" ]]; then
+            FOLDERS+=("$dir")
+            FOLDER_LIST["$dir"]="$rel"
+          else
+            FOLDER_LIST["$dir"]+=$'\n'"$rel"
+          fi
+        done < <(find "$SCAN_DIR" -type f \( -iname "*.png" -o -iname "*.jpg" -o -iname "*.jpeg" -o -iname "*.gif" -o -iname "*.webp" -o -iname "*.svg" \) -print0 | LC_ALL=C sort -z)
+
+        # Build gallery Markdown/HTML
+        BLOCK_FILE="$(mktemp)"
+        {
+          echo "<!-- GALLERY-START -->"
+          if (( ${#FOLDERS[@]} == 0 )); then
+            echo "_No images found._"
+          else
+            for folder in "${FOLDERS[@]}"; do
+              mapfile -t images <<< "${FOLDER_LIST[$folder]}"
+              count="${#images[@]}"
+              [ "$folder" = "." ] && name="Root" || name="$folder"
+              title="✦  ${name}"
+
+              if [ "$USE_DETAILS" = "true" ]; then
+                echo "<details open>"
+                echo "<summary><strong>${title}</strong> (${count})</summary>"
+                echo ""
+              else
+                echo "### ${title} (${count})"
+                echo ""
+              fi
+
+              echo "<table>"
+              for (( i=0; i<count; i+=COLUMNS )); do
+                echo "  <tr>"
+                for (( j=0; j<COLUMNS; j++ )); do
+                  idx=$(( i + j ))
+                  if (( idx < count )); then
+                    img="${images[$idx]}"
+                    encoded="$(urlencode_path "$img")"
+                    href="${REPO_URL}/blob/${BRANCH}/${encoded}"
+                    stem="$(basename "$img")"
+                    stem="${stem%.*}"
+                    alt="${stem//_/ }"; alt="${alt//-/ }"
+                    echo "    <td align=\"center\" valign=\"middle\"><a href=\"${href}\" target=\"_blank\"><img src=\"${encoded}\" width=\"${IMG_WIDTH}\" alt=\"${alt}\" loading=\"lazy\" /></a></td>"
+                  else
+                    echo "    <td></td>"
+                  fi
+                done
+                echo "  </tr>"
+              done
+              echo "</table>"
+
+              [ "$USE_DETAILS" = "true" ] && echo "</details>"
+              echo ""
+            done
+          fi
+          echo "<!-- GALLERY-END -->"
+        } > "$BLOCK_FILE"
+
+        # Find README.md case-insensitively, or create it
+        README_FILE="$(find . -maxdepth 1 -type f -iname "readme.md" | head -n 1 || true)"
+        if [ -z "$README_FILE" ]; then
+          README_FILE="README.md"
+          REPO_NAME="${GITHUB_REPOSITORY#*/}"
+          {
+            echo "# ${REPO_NAME}"
+            echo ""
+            cat "$BLOCK_FILE"
+          } > "$README_FILE"
+        elif grep -q "<!-- GALLERY-START -->" "$README_FILE" && grep -q "<!-- GALLERY-END -->" "$README_FILE"; then
+          TMP_OUT="$(mktemp)"
+          awk -v block="$BLOCK_FILE" '
+            /<!-- GALLERY-START -->/ {
+              while ((getline line < block) > 0) print line
+              close(block)
+              skip = 1
+              next
+            }
+            /<!-- GALLERY-END -->/ {
+              skip = 0
+              next
+            }
+            !skip { print }
+          ' "$README_FILE" > "$TMP_OUT"
+          mv "$TMP_OUT" "$README_FILE"
+        else
+          {
+            echo ""
+            cat "$BLOCK_FILE"
+          } >> "$README_FILE"
+        fi
+
+        rm -f "$BLOCK_FILE"
+
+    - name: Commit and push changes
+      if: inputs.commit == 'true'
+      shell: bash
+      run: |
+        git config --global user.name "github-actions[bot]"
+        git config --global user.email "github-actions[bot]@users.noreply.github.com"
+        git add -A README.md readme.md 2>/dev/null || true
+        if ! git diff --staged --quiet; then
+          git commit -m "chore: rebuild README image gallery [skip ci]"
+          git push
+        else
+          echo "No gallery changes detected."
+        fi
