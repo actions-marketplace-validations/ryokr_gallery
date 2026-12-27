@@ -1,34 +1,34 @@
-name: "README Gallery"
-description: "Auto-generate a clean HTML table image gallery in README.md"
+name: 'README Gallery'
+description: 'Auto-generate a clean HTML table image gallery in README.md'
 branding:
-  icon: "image"
-  color: "orange"
+  icon: 'image'
+  color: 'orange'
 
 inputs:
   scan_dir:
     description: 'Folder to scan (use "." for entire repo)'
-    default: "."
+    default: '.'
   columns:
-    description: "Images per row"
-    default: "3"
+    description: 'Images per row'
+    default: '3'
   img_width:
-    description: "Image width (px)"
-    default: "260"
+    description: 'Image width (px)'
+    default: '260'
   use_details:
-    description: "Wrap sections in collapsible <details>"
-    default: "true"
+    description: 'Wrap sections in collapsible <details>'
+    default: 'true'
   exclude_dirs:
-    description: "Comma-separated folders to ignore"
-    default: ".git,.github,node_modules,dist,build,target"
+    description: 'Comma-separated folders to ignore'
+    default: '.git,.github,node_modules,dist,build,target'
   exclude_files:
-    description: "Comma-separated filenames to ignore"
-    default: ""
+    description: 'Comma-separated filenames to ignore'
+    default: ''
   commit:
-    description: "Auto-commit and push updated README.md"
-    default: "true"
+    description: 'Auto-commit and push updated README.md'
+    default: 'true'
 
 runs:
-  using: "composite"
+  using: 'composite'
   steps:
     - name: Generate README gallery
       shell: bash
@@ -133,12 +133,17 @@ runs:
               [ "$folder" = "." ] && name="Root" || name="$folder"
               title="✦  ${name}"
 
+              echo ""
+              echo "---"
+              echo ""
+
               if [ "$USE_DETAILS" = "true" ]; then
                 echo "<details open>"
-                echo "<summary><strong>${title}</strong> (${count})</summary>"
+                echo "<summary><h2>${title} (${count})</h2></summary>"
+                echo "<br />"
                 echo ""
               else
-                echo "### ${title} (${count})"
+                echo "## ${title} (${count})"
                 echo ""
               fi
 
@@ -164,6 +169,7 @@ runs:
               echo "</table>"
 
               [ "$USE_DETAILS" = "true" ] && echo "</details>"
+              echo "<br />"
               echo ""
             done
           fi
